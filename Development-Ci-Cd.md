@@ -1,99 +1,82 @@
 
 # CI/CD workflows
 
-All workflows live in `.github/workflows/` and are defined as YAML. They use Bun for dependency management and Node 25 for compatibility checks, plus a GitHub App token (`secrets.APP_CLIENT_ID` / `secrets.APP_PRIVATE_KEY`) wherever repository write access is required.
+The repository runs entirely through GitHub Actions defined in `.github/workflows/`. All production workflows authenticate with a GitHub App token (`secrets.APP_CLIENT_ID` / `secrets.APP_PRIVATE_KEY`) and, where needed, `secrets.OLLAMA_API_KEY` for the OMP agent.
 
-## Summary
+## Test and build
 
-| Workflow | Trigger | Purpose |
-|----------|---------|---------|
-| [`test.yml`](./../../.github/workflows/test.yml) | push/PR to `main`, `develop`, `feat/*`, `fix/*` | Type-check, lint, test, and build gate. |
-| [`release.yml`](./../../.github/workflows/release.yml) | push to `main` | Test gate → `semantic-release` → replace release notes with full commit list. |
-| [`update-wiki.yml`](./../../.github/workflows/update-wiki.yml) | push to `main`, daily cron `0 8 * * *`, manual | Run `wiki --update`, publish to the GitHub Wiki, and open a staging PR. |
-| [`omp.yml`](./../../.github/workflows/omp.yml) | issue/PR review comment containing `/omp` | Run the OMP agent on demand with the `ollama-cloud/minimax-m3` model. |
-| [`omp-ci.yml`](./../../.github/workflows/omp-ci.yml) | issues/PR events, manual | Triage issues, label PRs, and review PRs automatically. |
-| [`omp-fix-issue.yml`](./../../.github/workflows/omp-fix-issue.yml) | `issue-triaged` dispatch, manual | Have the OMP agent generate a fix for a triaged issue. |
-| [`auto-manage.yml`](./../../.github/workflows/auto-manage.yml) | new/reopened issues, new PRs | Add `needs-triage` label and auto-assign to `niklasschaeffer`. |
+### `test.yml`
 
-## `test.yml` — quality gate
+Runs on every push/PR to `main`, `develop`, `feat/*`, or `fix/*`.
 
-Runs on every push or PR targeting `main`, `develop`, or feature/fix branches.
+| Step | Command |
+|------|---------|
+| Type check | `bun run type-check` |
+| Lint | `bun run lint` |
+| Unit tests | `bun run test` |
+| Build | `bun run build` |
 
-```yaml
-bun install
-bun run type-check
-bun run lint
-bun run test
-bun run build
-```
+Node 25 and Bun are installed; the job has a 10-minute timeout.
 
-The job is limited to 10 minutes and uses a `group` concurrency key to cancel stale runs on the same ref.
+## Release
 
-## `release.yml` — semantic release
+### `release.yml`
 
-1. Reuses the test gate.
-2. Generates a GitHub App token for publishing.
-3. Runs `semantic-release` with `NPM_TOKEN` and the app token as `GITHUB_TOKEN`.
-4. After release, replaces the generated release notes with the full commit list from `PREVIOUS_TAG..LATEST_TAG` using `gh release edit`. If the notes exceed 120,000 bytes, they are truncated and a fallback link to `CHANGELOG.md` is appended.
+Triggers on every push to `main`.
 
-The release job requires:
+1. Runs the same test/build gate as `test.yml`.
+2. Runs `semantic-release` with `NPM_TOKEN` and an app-token `GITHUB_TOKEN`.
+3. After a new tag is created, overwrites the release notes with the full commit list since the previous tag (truncated to ~120 KB if necessary).
 
-- `contents: write`
-- `issues: write`
-- `pull-requests: write`
-- `id-token: write`
+Releases are published to npm as `@chronova/antigravity-plugin`.
 
-## `update-wiki.yml` — wiki automation
+## OMP agent workflows
 
-The workflow that keeps this wiki current:
+The repository uses the **OMP agent** (`omp`) with model `ollama-cloud/minimax-m3` for triage, labelling, review, and issue fixing.
 
-1. Generates an app token for checkout/PR/wiki push.
-2. Checks out the repository.
-3. Installs the `@chronova/wiki-agent` package globally.
-4. Runs `wiki --update --print --verbose --wiki` with provider/model env vars.
-5. Detects content changes under `.wiki/`.
-6. If the wiki is initialized, flattens `.wiki/` with `wiki-flatten`, pushes the flattened output to the repo's `.wiki.git` remote.
-7. Opens a staging PR from `wiki/staging-<timestamp>` containing the `.wiki` changes, regardless of whether the wiki push succeeded.
+### `omp.yml`
 
-Secrets used: `APP_CLIENT_ID`, `APP_PRIVATE_KEY`, and optionally `WIKI_PUSH_TOKEN` with repo scope.
+Triggered by comments containing `/omp` or `/oc` on issues or pull request review comments. It installs the OMP agent, authenticates to `ollama-cloud`, and runs a command file from `.omp/commands/<command>.md` if one matches the prompt, or a freeform prompt otherwise. For PR comments it appends commit/push instructions from `.omp/commands/_pr-commit-push.md`.
 
-## `omp.yml` — on-demand agent
+The workflow installs and pins the `agynio/gh-pr-review` GitHub CLI extension to **v1.6.2**.
 
-Triggered by an issue or PR review comment starting with `/omp` (or containing ` /omp`). It:
+### `omp-ci.yml`
 
-- Skips comments from `[bot]` users.
-- Checks out the repo with full history.
-- Installs the OMP agent and the `gh-pr-review` extension.
-- Resolves `.omp/commands/<command>.md` if the prompt starts with a known command, otherwise appends commit/push instructions from `.omp/commands/_pr-commit-push.md` for PR comments.
-- Runs `omp -p --model ollama-cloud/minimax-m3 --mode json`.
+Runs automatically on issue and PR lifecycle events:
 
-Permissions include `id-token: write`, `contents: write`, `pull-requests: write`, and `issues: write`.
+- **`triage-issue`** — opened issues; reacts with 👀, runs `triage-issue` command, then dispatches `omp-fix-issue.yml` via repository dispatch.
+- **`label-pr`** — opened/synchronize/ready_for_review PRs; skips if both a type label and a priority label are already applied, otherwise runs the `label-pr` command.
+- **`review-pr`** — opened/synchronize/ready_for_review PRs or manual workflow dispatch; skips re-review when the latest synchronized commit is from an agent or bot, then runs the `review-pr` command through the pinned `gh-pr-review` extension.
 
-## `omp-ci.yml` — automated triage, labeling, and review
+The `review-pr` job also uses the pinned `agynio/gh-pr-review` extension at **v1.6.2**.
 
-This workflow runs three conditional jobs:
+### `omp-fix-issue.yml`
 
-- **`triage-issue`** — on new issues or manual dispatch with `issue_number`. Reacts with 👀, runs the `triage-issue` command, and dispatches `omp-fix-issue.yml` via repository dispatch.
-- **`label-pr`** — on new/synchronized/ready-for-review PRs. Skips PRs that already have both a type and a priority label, then runs the `label-pr` command.
-- **`review-pr`** — on PR open/synchronize or manual dispatch with `pr_number`. It skips re-review for `synchronize` events unless the latest commit is from a non-agent author, then installs `gh-pr-review` and runs the `review-pr` command. The `review-pr` job needs `contents: write` so it can resolve review threads.
+Triggered by repository dispatch (`issue-triaged`) or manual workflow dispatch with an issue number. It runs the `fix-issue` command against the issue and commits the result back to a new branch.
 
-All three jobs use the `ollama-cloud/minimax-m3` model and authenticate to the OMP agent with `secrets.OLLAMA_API_KEY`. The `review-pr` job grants `contents: write` so the agent can resolve review threads.
+## Repository management
 
-## `omp-fix-issue.yml` — automated fix
+### `auto-manage.yml`
 
-Runs after `omp-ci.yml` dispatches an `issue-triaged` event, or manually with an `issue_number`. It checks out the repo, runs the `fix-issue` command against the issue, and pushes any resulting changes.
+- Adds the `needs-triage` label to new/reopened issues.
+- Auto-assigns new issues and PRs to `niklasschaeffer`.
 
-## `auto-manage.yml` — issue and PR housekeeping
+## Wiki
 
-- On new/reopened issues, adds the `needs-triage` label.
-- On new issues and PRs, assigns `niklasschaeffer`.
+### `update-wiki.yml`
 
-## Authentication
+Runs on push to `main`, daily at 08:00 UTC, or manually. It installs `@chronova/wiki-agent`, runs `wiki --update`, flattens the output, pushes to the repository's Wiki Git repo, and opens a staging PR for the `.wiki` changes.
 
-Workflows that need to write to the repo or use `gh` with elevated rights create a token with `actions/create-github-app-token@v3`. The app must have permissions for contents, pull requests, and issues (and, for `omp-ci.yml` review jobs, write access to resolve review threads).
+## Common workflow details
+
+- **Runners:** `ubuntu-latest`
+- **Node:** 25
+- **Package manager:** Bun
+- **Authentication:** GitHub App token via `actions/create-github-app-token@v3`
+- **Pinning:** `gh extension install agynio/gh-pr-review --pin v1.6.2 --force` is used in any workflow that posts PR reviews through `gh-pr-review`.
 
 ## Related pages
 
 - [Development index](Development)
 - [Architecture overview](Architecture)
-- [Testing and QA](Architecture-Heartbeats) (environment setup is also covered in the [Quickstart](Quickstart))
+- [Quickstart](Quickstart)
