@@ -32,7 +32,7 @@ Releases are published to npm as `@chronova/antigravity-plugin`.
 
 ## OMP agent workflows
 
-The repository uses the **OMP agent** (`omp`) with model `ollama-cloud/minimax-m3` for triage, labelling, review, and issue fixing.
+The repository uses the **OMP agent** (`omp`) with model `ollama-cloud/glm-5.3-flash` for triage, labelling, review, and issue fixing.
 
 ### `omp.yml`
 
