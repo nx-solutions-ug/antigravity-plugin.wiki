@@ -34,6 +34,10 @@ The plugin registers lifecycle hooks in [`hooks.json`](./../../hooks.json). The 
 
 The `matcher: "*"` on `PreToolUse` means the hook runs before every tool invocation.
 
+## Payload input handling
+
+`readStdin` (`src/index.ts`) reads the hook payload from stdin with a hard cap of `MAX_STDIN_BYTES` (10 MB, defined in `src/constants.ts`). If cumulative input exceeds the cap, the plugin logs a warning, destroys the stdin pipe so the parent writer unblocks instead of hanging on a full OS pipe buffer, and treats the payload as empty — a fail-soft measure against memory exhaustion from oversized payloads. `safeParseJson` then parses the trimmed input; empty/whitespace input and invalid JSON both resolve to `null`, which makes every hook a no-op that still returns its benign decision.
+
 ## PreToolUse
 
 1. Read the JSON payload from stdin.
