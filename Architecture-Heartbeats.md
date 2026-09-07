@@ -26,7 +26,7 @@ interface ProjectState {
 }
 ```
 
-Each unique file path keeps the most recent `isWrite` flag. A read followed by a write is recorded as a write.
+Each unique file path keeps the most recent `timestamp` and **OR-combines the `isWrite` flags** (`state.ts`, `queuePendingChange`): a read followed by a write is recorded as a write, and a write followed by a read stays a write.
 
 ## Flush behavior
 
