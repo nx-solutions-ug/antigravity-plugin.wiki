@@ -72,7 +72,7 @@ Triggered by repository dispatch (`issue-triaged`) or manual workflow dispatch w
 
 ### `update-wiki.yml`
 
-Runs on push to `main`, daily at 08:00 UTC, or manually. It installs the `@chronova/wiki-agent` CLI and runs `wiki --update` with the model from `vars.WIKI_MODEL` (default **`glm-5.3-flash`**) against the configured provider, flattens the `.wiki/` output, pushes to the repository's Wiki Git repo, and opens a `wiki/staging-<timestamp>` PR for any `.wiki` content changes.
+Runs on a daily schedule at 12:00 AM UTC (`cron: "0 0 * * *"`) or manually via `workflow_dispatch`. It installs the `@chronova/wiki-agent` CLI and runs `wiki --update` with the model from `vars.WIKI_MODEL` (default **`glm-5.3-flash`**) against the configured provider, flattens the `.wiki/` output, pushes to the repository's Wiki Git repo, and opens a `wiki/staging-<timestamp>` PR for any `.wiki` content changes.
 
 ## Common workflow details
 
